@@ -1,0 +1,12 @@
+{
+  "name": "Moj Rečnik — тетрадь сербского",
+  "short_name": "Moj Rečnik",
+  "description": "Личная цифровая тетрадь сербского языка",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f7f4",
+  "theme_color": "#f7f7f4",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

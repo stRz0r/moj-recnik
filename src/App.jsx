@@ -1,0 +1,432 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BookOpen, Search, Plus, SlidersHorizontal, Languages, StickyNote,
+  MessageSquareText, Pencil, Trash2, X, Check, ChevronDown, Upload,
+  RefreshCw, LogOut, Menu, Tag, Sparkles, BookMarked, AlertCircle,
+  Eye, EyeOff, Download, Cloud, Wifi, ArrowUpRight
+} from "lucide-react";
+import { isConfigured, supabase } from "./supabase";
+
+const TYPES = [
+  { id: "word", label: "Слово", icon: Languages },
+  { id: "expression", label: "Выражение", icon: MessageSquareText },
+  { id: "note", label: "Заметка", icon: StickyNote },
+];
+
+const EMPTY_FORM = {
+  entry_type: "word", title: "", serbian: "", translation: "",
+  part_of_speech: "", notes: "", examples: "", categoryIds: []
+};
+
+function csvCell(value) {
+  const s = String(value ?? "");
+  return /[",\n;]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+}
+
+function parseCSV(text) {
+  const firstLine = text.split(/\r?\n/, 1)[0] || "";
+  const delimiter = (firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ";" : ",";
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"' && quoted && text[i + 1] === '"') { cell += '"'; i++; }
+    else if (ch === '"') quoted = !quoted;
+    else if (ch === delimiter && !quoted) { row.push(cell); cell = ""; }
+    else if ((ch === "\n" || ch === "\r") && !quoted) {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); if (row.some(v => v.trim())) rows.push(row);
+      row = []; cell = "";
+    } else cell += ch;
+  }
+  row.push(cell); if (row.some(v => v.trim())) rows.push(row);
+  if (rows.length < 2) return [];
+  const norm = s => s.trim().toLowerCase().replaceAll("ё", "е").replace(/[\s_-]+/g, "");
+  const aliases = {
+    type: ["type", "тип", "entrytype"],
+    title: ["title", "заголовок", "название"],
+    serbian: ["serbian", "сербский", "слово", "фраза"],
+    translation: ["translation", "перевод", "значение"],
+    part_of_speech: ["partofspeech", "частьречи", "частьречи"],
+    notes: ["notes", "заметки", "пояснение", "пояснения"],
+    examples: ["examples", "пример", "примеры"],
+    categories: ["categories", "категории", "категория"]
+  };
+  const headers = rows[0].map(norm);
+  const index = key => headers.findIndex(h => aliases[key].includes(h));
+  return rows.slice(1).map(r => {
+    const get = key => { const i = index(key); return i < 0 ? "" : (r[i] || "").trim(); };
+    const rawType = get("type").toLowerCase();
+    const entry_type = ["expression", "выражение", "фраза"].includes(rawType) ? "expression"
+      : ["note", "заметка", "правило"].includes(rawType) ? "note" : "word";
+    return {
+      entry_type, title: get("title"), serbian: get("serbian"),
+      translation: get("translation"), part_of_speech: get("part_of_speech"),
+      notes: get("notes"), examples: get("examples"),
+      categories: get("categories").split(/[|;]/).map(s => s.trim()).filter(Boolean)
+    };
+  }).filter(r => r.title || r.serbian || r.translation || r.notes || r.examples);
+}
+
+function App() {
+  const [session, setSession] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authMode, setAuthMode] = useState("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [authMessage, setAuthMessage] = useState("");
+  const [entries, setEntries] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [query, setQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+  const [modal, setModal] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [categoryName, setCategoryName] = useState("");
+  const [categoryEdit, setCategoryEdit] = useState(null);
+  const [toast, setToast] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [csvPreview, setCsvPreview] = useState(null);
+  const fileRef = useRef(null);
+  const searchRef = useRef(null);
+
+  const notify = message => {
+    setToast(message);
+    window.clearTimeout(notify.timer);
+    notify.timer = window.setTimeout(() => setToast(""), 2800);
+  };
+
+  useEffect(() => {
+    if (!isConfigured) { setAuthReady(true); return; }
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setAuthReady(true);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => {
+      setSession(next);
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  const loadData = useCallback(async (quiet = false) => {
+    if (!session?.user?.id) return;
+    if (!quiet) setLoading(true);
+    const [entryRes, categoryRes, linksRes] = await Promise.all([
+      supabase.from("entries").select("*").order("updated_at", { ascending: false }),
+      supabase.from("categories").select("*").order("name"),
+      supabase.from("entry_categories").select("entry_id,category_id")
+    ]);
+    if (entryRes.error || categoryRes.error || linksRes.error) {
+      notify(entryRes.error?.message || categoryRes.error?.message || linksRes.error?.message || "Не удалось загрузить данные");
+    } else {
+      const linksByEntry = {};
+      (linksRes.data || []).forEach(link => {
+        (linksByEntry[link.entry_id] ||= []).push(link.category_id);
+      });
+      setEntries((entryRes.data || []).map(e => ({ ...e, categoryIds: linksByEntry[e.id] || [] })));
+      setCategories(categoryRes.data || []);
+    }
+    if (!quiet) setLoading(false);
+  }, [session?.user?.id]);
+
+  useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => {
+    if (!session) return;
+    const onFocus = () => loadData(true);
+    const onVisible = () => { if (document.visibilityState === "visible") loadData(true); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [session, loadData]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLocaleLowerCase();
+    return entries.filter(entry => {
+      const typeOk = typeFilter === "all" || entry.entry_type === typeFilter;
+      const categoryOk = categoryFilter === "all" || entry.categoryIds?.includes(categoryFilter);
+      const haystack = [entry.title, entry.serbian, entry.translation, entry.part_of_speech, entry.notes, entry.examples]
+        .join(" ").toLocaleLowerCase();
+      return typeOk && categoryOk && (!q || haystack.includes(q));
+    });
+  }, [entries, query, typeFilter, categoryFilter]);
+
+  const openNew = () => { setEditing(null); setForm(EMPTY_FORM); setModal(true); };
+  const openEdit = entry => {
+    setEditing(entry.id);
+    setForm({
+      entry_type: entry.entry_type, title: entry.title || "", serbian: entry.serbian || "",
+      translation: entry.translation || "", part_of_speech: entry.part_of_speech || "",
+      notes: entry.notes || "", examples: entry.examples || "", categoryIds: entry.categoryIds || []
+    });
+    setModal(true);
+  };
+
+  const saveEntry = async e => {
+    e.preventDefault();
+    if (!form.title.trim() && !form.serbian.trim() && !form.translation.trim() && !form.notes.trim() && !form.examples.trim()) {
+      notify("Добавь хотя бы немного текста"); return;
+    }
+    setBusy(true);
+    const payload = {
+      entry_type: form.entry_type, title: form.title.trim(), serbian: form.serbian.trim(),
+      translation: form.translation.trim(), part_of_speech: form.part_of_speech.trim(),
+      notes: form.notes.trim(), examples: form.examples.trim(), user_id: session.user.id
+    };
+    let entryId = editing;
+    let error;
+    if (editing) {
+      ({ error } = await supabase.from("entries").update(payload).eq("id", editing));
+    } else {
+      const result = await supabase.from("entries").insert(payload).select("id").single();
+      error = result.error; entryId = result.data?.id;
+    }
+    if (!error && entryId) {
+      const { error: removeError } = await supabase.from("entry_categories").delete().eq("entry_id", entryId);
+      error = removeError;
+      if (!error && form.categoryIds.length) {
+        const rows = form.categoryIds.map(category_id => ({ entry_id: entryId, category_id, user_id: session.user.id }));
+        const { error: linkError } = await supabase.from("entry_categories").insert(rows);
+        error = linkError;
+      }
+    }
+    setBusy(false);
+    if (error) { notify(error.message); return; }
+    setModal(false); notify(editing ? "Изменения сохранены" : "Запись добавлена"); loadData(true);
+  };
+
+  const deleteEntry = async entry => {
+    if (!window.confirm("Удалить эту запись?")) return;
+    const { error } = await supabase.from("entries").delete().eq("id", entry.id);
+    if (error) notify(error.message);
+    else { setEntries(old => old.filter(e => e.id !== entry.id)); notify("Запись удалена"); }
+  };
+
+  const saveCategory = async e => {
+    e.preventDefault();
+    const name = categoryName.trim();
+    if (!name) return;
+    setBusy(true);
+    let result;
+    if (categoryEdit) result = await supabase.from("categories").update({ name }).eq("id", categoryEdit);
+    else result = await supabase.from("categories").insert({ name, user_id: session.user.id });
+    setBusy(false);
+    if (result.error) notify(result.error.code === "23505" ? "Такая категория уже существует" : result.error.message);
+    else {
+      setCategoryName(""); setCategoryEdit(null); await loadData(true); notify("Категории обновлены");
+    }
+  };
+
+  const removeCategory = async category => {
+    if (!window.confirm(`Удалить категорию «${category.name}»? Записи останутся, категория просто отвяжется от них.`)) return;
+    const { error } = await supabase.from("categories").delete().eq("id", category.id);
+    if (error) notify(error.message);
+    else {
+      setCategories(old => old.filter(c => c.id !== category.id));
+      setEntries(old => old.map(e => ({ ...e, categoryIds: e.categoryIds.filter(id => id !== category.id) })));
+      if (categoryFilter === category.id) setCategoryFilter("all");
+      notify("Категория удалена");
+    }
+  };
+
+  const signIn = async e => {
+    e.preventDefault(); setBusy(true); setAuthMessage("");
+    const result = authMode === "signup"
+      ? await supabase.auth.signUp({ email: email.trim(), password })
+      : await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    setBusy(false);
+    if (result.error) setAuthMessage(result.error.message);
+    else if (authMode === "signup" && !result.data.session) setAuthMessage("Проверь почту и подтверди регистрацию. После этого вернись сюда и войди.");
+  };
+
+  const importFile = async file => {
+    if (!file) return;
+    const text = await file.text();
+    const parsed = parseCSV(text);
+    if (!parsed.length) { notify("Не нашла записей. Проверь заголовки CSV."); return; }
+    setCsvPreview(parsed);
+  };
+
+  const confirmImport = async () => {
+    if (!csvPreview?.length) return;
+    setBusy(true);
+    const categoryMap = new Map(categories.map(c => [c.name.toLocaleLowerCase(), c.id]));
+    const needed = [...new Set(csvPreview.flatMap(row => row.categories))].filter(name => !categoryMap.has(name.toLocaleLowerCase()));
+    let error = null;
+    if (needed.length) {
+      const { data, error: catError } = await supabase.from("categories")
+        .insert(needed.map(name => ({ name, user_id: session.user.id }))).select();
+      error = catError;
+      (data || []).forEach(c => categoryMap.set(c.name.toLocaleLowerCase(), c.id));
+    }
+    if (!error) {
+      const payload = csvPreview.map(row => ({
+        user_id: session.user.id, entry_type: row.entry_type,
+        title: row.title, serbian: row.serbian, translation: row.translation,
+        part_of_speech: row.part_of_speech, notes: row.notes, examples: row.examples
+      }));
+      const { data: inserted, error: insertError } = await supabase.from("entries").insert(payload).select("id");
+      error = insertError;
+      if (!error) {
+        const links = [];
+        inserted.forEach((entry, i) => csvPreview[i].categories.forEach(name => {
+          const category_id = categoryMap.get(name.toLocaleLowerCase());
+          if (category_id) links.push({ entry_id: entry.id, category_id, user_id: session.user.id });
+        }));
+        if (links.length) {
+          const { error: linkError } = await supabase.from("entry_categories").insert(links);
+          error = linkError;
+        }
+      }
+    }
+    setBusy(false);
+    if (error) notify(error.message);
+    else { notify(`Импортировано записей: ${csvPreview.length}`); setCsvPreview(null); loadData(true); }
+  };
+
+  const exportCSV = () => {
+    const header = ["type","title","serbian","translation","part_of_speech","notes","examples","categories"];
+    const rows = entries.map(e => [
+      e.entry_type, e.title, e.serbian, e.translation, e.part_of_speech, e.notes, e.examples,
+      (e.categoryIds || []).map(id => categories.find(c => c.id === id)?.name).filter(Boolean).join("|")
+    ]);
+    const csv = [header, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
+    const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = "moj-recnik-export.csv"; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  if (!isConfigured) return <SetupScreen />;
+  if (!authReady) return <div className="boot"><div className="brand-mark"><BookOpen /></div><span>Загружаю тетрадь…</span></div>;
+  if (!session) return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="brand-lockup"><div className="brand-mark"><BookOpen /></div><div><div className="brand-name">Moj Rečnik</div><div className="brand-subtitle">твоя тетрадь сербского</div></div></div>
+        <div className="auth-intro"><span className="eyebrow">DOBRO DOŠLI</span><h1>{authMode === "signup" ? "Создай свою тетрадь" : "Рада тебя видеть"}</h1><p>Сохраняй слова, выражения и языковые заметки. Всё будет доступно с телефона и компьютера.</p></div>
+        <form className="auth-form" onSubmit={signIn}>
+          <label>Email<input type="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" /></label>
+          <label>Пароль<div className="password-wrap"><input type={showPassword ? "text" : "password"} required minLength="6" value={password} onChange={e => setPassword(e.target.value)} placeholder="Не менее 6 символов" autoComplete={authMode === "signup" ? "new-password" : "current-password"} /><button type="button" className="icon-button reveal" onClick={() => setShowPassword(v => !v)} aria-label="Показать пароль">{showPassword ? <EyeOff /> : <Eye />}</button></div></label>
+          {authMessage && <div className="inline-message"><AlertCircle size={16}/>{authMessage}</div>}
+          <button className="primary-button full" disabled={busy}>{busy ? "Подожди…" : authMode === "signup" ? "Зарегистрироваться" : "Войти"}<ArrowUpRight size={17}/></button>
+        </form>
+        <div className="auth-switch">{authMode === "signup" ? "Уже есть аккаунт?" : "Впервые здесь?"} <button onClick={() => { setAuthMode(authMode === "signup" ? "login" : "signup"); setAuthMessage(""); }}>{authMode === "signup" ? "Войти" : "Создать аккаунт"}</button></div>
+        <div className="privacy-note"><Cloud size={15}/> У каждого пользователя свой отдельный словарь</div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand-lockup"><div className="brand-mark"><BookOpen /></div><div><div className="brand-name">Moj Rečnik</div><div className="brand-subtitle">твоя тетрадь сербского</div></div></div>
+        <div className="side-section">
+          <div className="side-label">БИБЛИОТЕКА</div>
+          <button className={`nav-item ${typeFilter === "all" && categoryFilter === "all" ? "active" : ""}`} onClick={() => { setTypeFilter("all"); setCategoryFilter("all"); }}><BookMarked size={18}/>Все записи<span className="nav-count">{entries.length}</span></button>
+          {TYPES.map(t => {
+            const Icon = t.icon;
+            return <button key={t.id} className={`nav-item ${typeFilter === t.id ? "active" : ""}`} onClick={() => { setTypeFilter(typeFilter === t.id ? "all" : t.id); setCategoryFilter("all"); }}><Icon size={18}/>{t.label}<span className="nav-count">{entries.filter(e => e.entry_type === t.id).length}</span></button>;
+          })}
+        </div>
+        <div className="side-section categories-section">
+          <div className="side-heading"><div className="side-label">МОИ КАТЕГОРИИ</div><button className="tiny-icon" onClick={() => { setCategoryEdit(null); setCategoryName(""); document.getElementById("category-name")?.focus(); }} title="Добавить категорию"><Plus size={16}/></button></div>
+          <div className="category-list">
+            {categories.map(c => <div key={c.id} className="category-row"><button className={`category-link ${categoryFilter === c.id ? "selected" : ""}`} onClick={() => { setCategoryFilter(categoryFilter === c.id ? "all" : c.id); setTypeFilter("all"); }}><span className="category-dot"/>{c.name}</button><div className="category-actions"><button className="tiny-icon" title="Переименовать" onClick={() => { setCategoryEdit(c.id); setCategoryName(c.name); }}><Pencil size={13}/></button><button className="tiny-icon danger-hover" title="Удалить" onClick={() => removeCategory(c)}><Trash2 size={13}/></button></div></div>)}
+            {!categories.length && <p className="empty-side">Пока нет категорий</p>}
+          </div>
+          {categoryEdit !== null && <form className="category-add" onSubmit={saveCategory}><input id="category-name" value={categoryName} onChange={e => setCategoryName(e.target.value)} placeholder="Название категории" autoFocus/><button className="tiny-icon" disabled={busy}><Check size={15}/></button><button type="button" className="tiny-icon" onClick={() => { setCategoryEdit(null); setCategoryName(""); }}><X size={15}/></button></form>}
+          {categoryEdit === null && <form className="category-add" onSubmit={saveCategory}><input id="category-name" value={categoryName} onChange={e => setCategoryName(e.target.value)} placeholder="+ Новая категория"/><button className="tiny-icon" disabled={busy || !categoryName.trim()}><Plus size={15}/></button></form>}
+        </div>
+        <div className="sidebar-bottom">
+          <div className="sync-status"><span className="online-dot"/><span>Облако подключено</span></div>
+          <div className="user-row"><div className="avatar">{session.user.email?.[0]?.toUpperCase() || "Я"}</div><div className="user-email">{session.user.email}</div><button className="tiny-icon" title="Выйти" onClick={() => supabase.auth.signOut()}><LogOut size={16}/></button></div>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        <header className="topbar">
+          <div className="mobile-brand"><div className="brand-mark"><BookOpen /></div><span>Moj Rečnik</span></div>
+          <div className="breadcrumb">МОЯ ТЕТРАДЬ <span>/</span> {categoryFilter !== "all" ? categories.find(c => c.id === categoryFilter)?.name : typeFilter === "all" ? "ВСЕ ЗАПИСИ" : TYPES.find(t => t.id === typeFilter)?.label.toUpperCase()}</div>
+          <div className="top-actions"><button className="icon-button" onClick={() => loadData()} title="Обновить список"><RefreshCw size={17}/></button><button className="primary-button add-top" onClick={openNew}><Plus size={17}/>Добавить запись</button></div>
+        </header>
+
+        <section className="content">
+          <div className="page-heading">
+            <div><div className="eyebrow">MOJ MALI REČNIK</div><h1>{categoryFilter !== "all" ? categories.find(c => c.id === categoryFilter)?.name : typeFilter === "all" ? "Моя тетрадь" : TYPES.find(t => t.id === typeFilter)?.label}</h1><p>Слова, выражения и заметки — всё, что хочется сохранить.</p></div>
+            <div className="heading-stats"><div className="stat-number">{entries.length}</div><div className="stat-label">записей в тетради</div></div>
+          </div>
+
+          <div className="search-panel">
+            <div className="search-box"><Search size={19}/><input ref={searchRef} value={query} onChange={e => setQuery(e.target.value)} placeholder="Найти слово, перевод или фрагмент заметки…"/>{query && <button className="tiny-icon" onClick={() => setQuery("")}><X size={16}/></button>}<kbd>⌘ K</kbd></div>
+            <button className={`filter-button ${showFilters ? "pressed" : ""}`} onClick={() => setShowFilters(v => !v)}><SlidersHorizontal size={17}/>Фильтры<ChevronDown size={15}/></button>
+          </div>
+          {showFilters && <div className="filter-panel"><span>Тип записи</span><select value={typeFilter} onChange={e => setTypeFilter(e.target.value)}><option value="all">Все типы</option>{TYPES.map(t => <option value={t.id} key={t.id}>{t.label}</option>)}</select><span>Категория</span><select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}><option value="all">Все категории</option>{categories.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select><button className="text-button" onClick={() => { setTypeFilter("all"); setCategoryFilter("all"); }}>Сбросить</button></div>}
+
+          <div className="list-toolbar"><span>{query ? `РЕЗУЛЬТАТЫ ПОИСКА · ${filtered.length}` : `ЗАПИСИ · ${filtered.length}`}</span><div><button className="text-button" onClick={exportCSV} disabled={!entries.length}><Download size={15}/>Экспорт CSV</button><button className="text-button" onClick={() => fileRef.current?.click()}><Upload size={15}/>Импорт CSV</button><input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={e => { importFile(e.target.files?.[0]); e.target.value = ""; }}/></div></div>
+
+          {loading ? <div className="loading-list"><div className="spinner"/><span>Загружаю записи…</span></div> : filtered.length ? <div className="entry-list">
+            {filtered.map(entry => <EntryCard key={entry.id} entry={entry} categories={categories} onEdit={() => openEdit(entry)} onDelete={() => deleteEntry(entry)}/>)}
+          </div> : <div className="empty-state"><div className="empty-illustration"><BookOpen size={31}/><Sparkles size={18}/></div><h2>{query ? "Ничего не нашлось" : "Тетрадь пока пустая"}</h2><p>{query ? "Попробуй другой запрос или сбрось фильтры." : "Сохрани первое слово, выражение или заметку — всё останется под рукой."}</p><button className="primary-button" onClick={query ? () => { setQuery(""); setTypeFilter("all"); setCategoryFilter("all"); } : openNew}>{query ? "Сбросить поиск" : <><Plus size={17}/>Добавить первую запись</>}</button></div>}
+        </section>
+        <footer className="main-footer"><span><Cloud size={14}/> Данные синхронизируются через облако</span><span>Сделано для любопытства к языку <span className="footer-heart">♥</span></span></footer>
+      </main>
+
+      {modal && <EntryModal form={form} setForm={setForm} categories={categories} onClose={() => setModal(false)} onSave={saveEntry} busy={busy} editing={Boolean(editing)}/>}
+      {csvPreview && <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && setCsvPreview(null)}><div className="dialog import-dialog"><button className="modal-close" onClick={() => setCsvPreview(null)}><X/></button><div className="eyebrow">ИМПОРТ CSV</div><h2>Проверим записи?</h2><p>Будет добавлено записей: <strong>{csvPreview.length}</strong>. Категории из файла будут созданы автоматически, если их ещё нет.</p><div className="preview-list">{csvPreview.slice(0, 5).map((r, i) => <div key={i}><span className="type-pill">{TYPES.find(t => t.id === r.entry_type)?.label}</span><strong>{r.serbian || r.title || r.notes.slice(0, 40)}</strong><small>{r.translation}</small></div>)}</div>{csvPreview.length > 5 && <p className="muted">И ещё {csvPreview.length - 5} записей…</p>}<div className="modal-actions"><button className="secondary-button" onClick={() => setCsvPreview(null)}>Отмена</button><button className="primary-button" onClick={confirmImport} disabled={busy}>{busy ? "Импортирую…" : "Импортировать"}</button></div></div></div>}
+      {toast && <div className="toast"><Check size={16}/>{toast}</div>}
+    </div>
+  );
+}
+
+function EntryCard({ entry, categories, onEdit, onDelete }) {
+  const type = TYPES.find(t => t.id === entry.entry_type) || TYPES[0];
+  const Icon = type.icon;
+  const assigned = categories.filter(c => entry.categoryIds?.includes(c.id));
+  return <article className="entry-card">
+    <div className="entry-type-icon"><Icon size={18}/></div>
+    <div className="entry-body">
+      <div className="entry-meta"><span className={`type-label ${entry.entry_type}`}>{type.label}</span>{entry.part_of_speech && <span className="part-label">{entry.part_of_speech}</span>}<span className="entry-date">{new Date(entry.updated_at).toLocaleDateString("ru-RU", { day: "numeric", month: "short" })}</span></div>
+      <h3>{entry.serbian || entry.title || (entry.entry_type === "note" ? "Заметка" : "Без заголовка")}</h3>
+      {entry.translation && <p className="entry-translation">{entry.translation}</p>}
+      {entry.title && entry.serbian && <p className="entry-title-extra">{entry.title}</p>}
+      {entry.notes && <p className="entry-notes">{entry.notes}</p>}
+      {entry.examples && <div className="example-box"><span>ПРИМЕР / КОНТЕКСТ</span><p>{entry.examples}</p></div>}
+      {assigned.length > 0 && <div className="entry-tags">{assigned.map(c => <span key={c.id}><Tag size={11}/>{c.name}</span>)}</div>}
+    </div>
+    <div className="entry-actions"><button className="tiny-icon" onClick={onEdit} title="Редактировать"><Pencil size={15}/></button><button className="tiny-icon danger-hover" onClick={onDelete} title="Удалить"><Trash2 size={15}/></button></div>
+  </article>;
+}
+
+function EntryModal({ form, setForm, categories, onClose, onSave, busy, editing }) {
+  const set = (key, value) => setForm(old => ({ ...old, [key]: value }));
+  const type = TYPES.find(t => t.id === form.entry_type);
+  return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && onClose()}><div className="dialog entry-dialog">
+    <button className="modal-close" onClick={onClose}><X/></button>
+    <div className="eyebrow">{editing ? "РЕДАКТИРОВАНИЕ" : "НОВАЯ ЗАПИСЬ"}</div><h2>{editing ? "Изменить запись" : "Добавить в тетрадь"}</h2><p className="dialog-intro">Необязательно заполнять всё — сохрани столько, сколько нужно.</p>
+    <form onSubmit={onSave}>
+      <div className="type-picker">{TYPES.map(t => { const Icon = t.icon; return <button type="button" key={t.id} className={form.entry_type === t.id ? "chosen" : ""} onClick={() => set("entry_type", t.id)}><Icon size={17}/>{t.label}</button>; })}</div>
+      {form.entry_type === "note" ? <label>Заголовок заметки <input value={form.title} onChange={e => set("title", e.target.value)} placeholder="Например, употребление trebati"/></label> : <>
+        <label>{form.entry_type === "expression" ? "Выражение / предложение" : "Сербское слово"}<input autoFocus value={form.serbian} onChange={e => set("serbian", e.target.value)} placeholder={form.entry_type === "expression" ? "nema veze" : "zaboraviti"}/></label>
+        <label>Перевод <input value={form.translation} onChange={e => set("translation", e.target.value)} placeholder="забыть"/></label>
+        {form.entry_type === "word" && <label>Часть речи <input value={form.part_of_speech} onChange={e => set("part_of_speech", e.target.value)} placeholder="глагол, существительное…"/></label>}
+        {form.entry_type === "expression" && <label>Краткое название (необязательно) <input value={form.title} onChange={e => set("title", e.target.value)} placeholder="Для удобства поиска"/></label>}
+      </>}
+      <label>Пояснение / заметки <textarea rows="3" value={form.notes} onChange={e => set("notes", e.target.value)} placeholder="Контекст, исключения, подсказки преподавателя…"/></label>
+      {form.entry_type !== "note" && <label>Пример / контекст <textarea rows="2" value={form.examples} onChange={e => set("examples", e.target.value)} placeholder="Пример употребления или целое предложение…"/></label>}
+      <div className="category-select"><div className="field-label">Категории <span>необязательно</span></div>{categories.length ? <div className="category-chips">{categories.map(c => <button type="button" key={c.id} className={form.categoryIds.includes(c.id) ? "selected" : ""} onClick={() => set("categoryIds", form.categoryIds.includes(c.id) ? form.categoryIds.filter(id => id !== c.id) : [...form.categoryIds, c.id])}><span className="category-dot"/>{c.name}{form.categoryIds.includes(c.id) && <Check size={13}/>}</button>)}</div> : <p className="muted">Категорий пока нет — можешь создать их в боковом меню.</p>}</div>
+      <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Отмена</button><button className="primary-button" disabled={busy}>{busy ? "Сохраняю…" : editing ? "Сохранить изменения" : "Сохранить запись"}</button></div>
+    </form>
+  </div></div>;
+}
+
+function SetupScreen() {
+  return <div className="setup-page"><div className="setup-card"><div className="brand-lockup"><div className="brand-mark"><BookOpen/></div><div><div className="brand-name">Moj Rečnik</div><div className="brand-subtitle">твоя тетрадь сербского</div></div></div><span className="eyebrow">ПЕРВЫЙ ЗАПУСК</span><h1>Осталось подключить облако</h1><p>Проект готов к настройке. Чтобы записи сохранялись и синхронизировались между устройствами, подключи свой проект Supabase.</p><ol><li>Создай проект на <a href="https://supabase.com/dashboard" target="_blank" rel="noreferrer">supabase.com</a>.</li><li>В SQL Editor выполни файл <code>supabase/schema.sql</code> из архива.</li><li>Скопируй Project URL и publishable (или anon) key в файл <code>.env</code> по образцу <code>.env.example</code>.</li><li>Перезапусти приложение командой <code>npm run dev</code>.</li></ol><div className="setup-note"><AlertCircle size={17}/>Не используй secret/service_role key во фронтенде. Для приложения нужен только publishable/anon key.</div></div></div>;
+}
+
+export default App;
