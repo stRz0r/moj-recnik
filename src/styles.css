@@ -6,3 +6,41 @@
 @media(max-width:390px){.add-top{font-size:0;gap:0;width:35px;height:35px;padding:0}.add-top svg{width:19px;height:19px}.list-toolbar>div{gap:3px}.text-button{font-size:8px}.entry-date{display:none}.type-picker button{font-size:10px;gap:4px}}
 
 .toast-success{background:#2f5143}.toast-error{background:#9b443d}.toast-error svg{flex-shrink:0}
+
+.auth-forgot {
+  display: block;
+  margin: -3px 0 14px auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--green);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.auth-forgot:hover {
+  text-decoration: underline;
+}
+
+.inline-message-success {
+  background: #e8f3eb;
+  color: #2f6849;
+  border-color: #d1e6d7;
+}
+
+.inline-message-success svg {
+  color: #39845a;
+  flex-shrink: 0;
+}
+
+.inline-message-error {
+  background: #faeeee;
+  color: #9b514b;
+  border-color: #f0d9d6;
+}
+
+.inline-message-error svg {
+  color: #a85b54;
+  flex-shrink: 0;
+}

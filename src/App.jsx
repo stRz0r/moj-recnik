@@ -76,6 +76,10 @@ function App() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
+  const [authMessageType, setAuthMessageType] = useState("error");
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [entries, setEntries] = useState([]);
   const [categories, setCategories] = useState([]);
   const [query, setQuery] = useState("");
@@ -100,17 +104,39 @@ function App() {
     notify.timer = window.setTimeout(() => setToast(null), 3200);
   };
 
-  useEffect(() => {
-    if (!isConfigured) { setAuthReady(true); return; }
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      setAuthReady(true);
-    });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => {
-      setSession(next);
-    });
-    return () => listener.subscription.unsubscribe();
-  }, []);
+useEffect(() => {
+  if (!isConfigured) {
+    setAuthReady(true);
+    return;
+  }
+
+  // Сначала подписываемся на события авторизации,
+  // чтобы не пропустить событие восстановления пароля.
+  const { data: listener } = supabase.auth.onAuthStateChange(
+    (event, nextSession) => {
+      setSession(nextSession);
+
+      if (event === "PASSWORD_RECOVERY") {
+        setRecoveryMode(true);
+        setAuthMode("update-password");
+        setAuthMessage("");
+        setNewPassword("");
+        setConfirmPassword("");
+      }
+    }
+  );
+
+  supabase.auth.getSession().then(({ data, error }) => {
+    if (error) {
+      setAuthMessage(error.message);
+    }
+
+    setSession(data?.session ?? null);
+    setAuthReady(true);
+  });
+
+  return () => listener.subscription.unsubscribe();
+}, []);
 
   const loadData = useCallback(async (quiet = false) => {
     if (!session?.user?.id) return;
@@ -246,9 +272,97 @@ function App() {
       ? await supabase.auth.signUp({ email: email.trim(), password })
       : await supabase.auth.signInWithPassword({ email: email.trim(), password });
     setBusy(false);
-    if (result.error) setAuthMessage(result.error.message);
-    else if (authMode === "signup" && !result.data.session) setAuthMessage("Проверь почту и подтверди регистрацию. После этого вернись сюда и войди.");
-  };
+   if (result.error) {
+  setAuthMessageType("error");
+  setAuthMessage(result.error.message);
+} else if (authMode === "signup" && !result.data.session) {
+  setAuthMessageType("success");
+  setAuthMessage("Проверь почту и подтверди регистрацию. После этого вернись сюда и войди.");
+}
+};
+
+  const requestPasswordReset = async e => {
+  e.preventDefault();
+  setBusy(true);
+  setAuthMessage("");
+
+  try {
+    const { error } = await supabase.auth.resetPasswordForEmail(
+      email.trim(),
+      {
+        redirectTo: window.location.origin,
+      }
+    );
+
+if (error) {
+  setAuthMessageType("error");
+  setAuthMessage(error.message);
+} else {
+  setAuthMessageType("success");
+  setAuthMessage(
+    "Если для этого адреса есть аккаунт, мы отправили письмо со ссылкой для восстановления пароля."
+  );
+}
+  } catch (error) {
+    setAuthMessageType("error");
+    setAuthMessage(error.message || "Не удалось отправить письмо.");
+  } finally {
+    setBusy(false);
+  }
+};
+
+const updatePassword = async e => {
+  e.preventDefault();
+  setAuthMessage("");
+
+  if (newPassword.length < 6) {
+    setAuthMessageType("error");
+    setAuthMessage("Пароль должен содержать не менее 6 символов.");
+    return;
+  }
+
+  if (newPassword !== confirmPassword) {
+    setAuthMessageType("error");
+    setAuthMessage("Пароли не совпадают.");
+    return;
+  }
+
+  setBusy(true);
+
+  try {
+    const { error } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+
+    if (error) {
+      setAuthMessageType("error");
+      setAuthMessage(error.message);
+      return;
+    }
+
+    const { error: signOutError } = await supabase.auth.signOut();
+
+    if (signOutError) {
+      setAuthMessage(
+        "Пароль изменён, но не удалось завершить сессию. Попробуй обновить страницу."
+      );
+      return;
+    }
+
+    setRecoveryMode(false);
+    setAuthMode("login");
+    setPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setAuthMessageType("success");
+    setAuthMessage("Пароль успешно изменён. Теперь войди с новым паролем.");
+  } catch (error) {
+    setAuthMessageType("error");
+    setAuthMessage(error.message || "Не удалось изменить пароль.");
+  } finally {
+    setBusy(false);
+  }
+};
 
   const importFile = async file => {
     if (!file) return;
@@ -310,18 +424,189 @@ function App() {
 
   if (!isConfigured) return <SetupScreen />;
   if (!authReady) return <div className="boot"><div className="brand-mark"><BookOpen /></div><span>Загружаю тетрадь…</span></div>;
-  if (!session) return (
+  if (!session || recoveryMode) return (
     <div className="auth-page">
       <div className="auth-card">
         <div className="brand-lockup"><div className="brand-mark"><BookOpen /></div><div><div className="brand-name">Moj Rečnik</div><div className="brand-subtitle">твоя тетрадь сербского</div></div></div>
-        <div className="auth-intro"><span className="eyebrow">DOBRO DOŠLI</span><h1>{authMode === "signup" ? "Создай свою тетрадь" : "Рада тебя видеть"}</h1><p>Сохраняй слова, выражения и языковые заметки. Всё будет доступно с телефона и компьютера.</p></div>
-        <form className="auth-form" onSubmit={signIn}>
-          <label>Email<input type="email" required value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" /></label>
-          <label>Пароль<div className="password-wrap"><input type={showPassword ? "text" : "password"} required minLength="6" value={password} onChange={e => setPassword(e.target.value)} placeholder="Не менее 6 символов" autoComplete={authMode === "signup" ? "new-password" : "current-password"} /><button type="button" className="icon-button reveal" onClick={() => setShowPassword(v => !v)} aria-label="Показать пароль">{showPassword ? <EyeOff /> : <Eye />}</button></div></label>
-          {authMessage && <div className="inline-message"><AlertCircle size={16}/>{authMessage}</div>}
-          <button className="primary-button full" disabled={busy}>{busy ? "Подожди…" : authMode === "signup" ? "Зарегистрироваться" : "Войти"}<ArrowUpRight size={17}/></button>
-        </form>
-        <div className="auth-switch">{authMode === "signup" ? "Уже есть аккаунт?" : "Впервые здесь?"} <button onClick={() => { setAuthMode(authMode === "signup" ? "login" : "signup"); setAuthMessage(""); }}>{authMode === "signup" ? "Войти" : "Создать аккаунт"}</button></div>
+        <div className="auth-intro"><span className="eyebrow">DOBRO DOŠLI</span><h1>
+  {authMode === "signup"
+    ? "Создай свою тетрадь"
+    : authMode === "forgot"
+      ? "Восстановление пароля"
+      : authMode === "update-password"
+        ? "Новый пароль"
+        : "Рада тебя видеть"}
+</h1><p>
+  {authMode === "forgot"
+    ? "Укажи email, с которым регистрировался. Мы отправим ссылку для восстановления."
+    : authMode === "update-password"
+      ? "Придумай новый пароль для своей тетради."
+      : "Сохраняй слова, выражения и языковые заметки. Всё будет доступно с телефона и компьютера."}
+</p></div>
+       {authMode === "forgot" ? (
+  <form className="auth-form" onSubmit={requestPasswordReset}>
+    <label>
+      Email
+      <input
+        type="email"
+        required
+        value={email}
+        onChange={e => setEmail(e.target.value)}
+        placeholder="you@example.com"
+        autoComplete="email"
+      />
+    </label>
+
+{authMessage && (
+  <div className={`inline-message ${authMessageType === "success" ? "inline-message-success" : "inline-message-error"}`}>
+    {authMessageType === "success" ? <Check size={16} /> : <AlertCircle size={16} />}
+    {authMessage}
+  </div>
+)}
+
+    <button className="primary-button full" disabled={busy}>
+      {busy ? "Отправляем…" : "Отправить ссылку"}
+      <ArrowUpRight size={17} />
+    </button>
+  </form>
+) : authMode === "update-password" ? (
+  <form className="auth-form" onSubmit={updatePassword}>
+    <label>
+      Новый пароль
+      <input
+        type="password"
+        required
+        minLength="6"
+        value={newPassword}
+        onChange={e => setNewPassword(e.target.value)}
+        placeholder="Не менее 6 символов"
+        autoComplete="new-password"
+      />
+    </label>
+
+    <label>
+      Повтори новый пароль
+      <input
+        type="password"
+        required
+        minLength="6"
+        value={confirmPassword}
+        onChange={e => setConfirmPassword(e.target.value)}
+        placeholder="Повтори пароль"
+        autoComplete="new-password"
+      />
+    </label>
+
+    {authMessage && (
+  <div className={`inline-message ${authMessageType === "success" ? "inline-message-success" : "inline-message-error"}`}>
+    {authMessageType === "success" ? <Check size={16} /> : <AlertCircle size={16} />}
+    {authMessage}
+  </div>
+)}
+
+    <button className="primary-button full" disabled={busy}>
+      {busy ? "Сохраняем…" : "Сохранить новый пароль"}
+      <ArrowUpRight size={17} />
+    </button>
+  </form>
+) : (
+  <form className="auth-form" onSubmit={signIn}>
+    <label>
+      Email
+      <input
+        type="email"
+        required
+        value={email}
+        onChange={e => setEmail(e.target.value)}
+        placeholder="you@example.com"
+        autoComplete="email"
+      />
+    </label>
+
+    <label>
+      Пароль
+      <div className="password-wrap">
+        <input
+          type={showPassword ? "text" : "password"}
+          required
+          minLength="6"
+          value={password}
+          onChange={e => setPassword(e.target.value)}
+          placeholder="Не менее 6 символов"
+          autoComplete={authMode === "signup" ? "new-password" : "current-password"}
+        />
+        <button
+          type="button"
+          className="reveal"
+          onClick={() => setShowPassword(!showPassword)}
+        >
+          {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+        </button>
+      </div>
+    </label>
+
+    {authMode === "login" && (
+      <button
+        type="button"
+        className="auth-forgot"
+        onClick={() => {
+          setAuthMode("forgot");
+          setAuthMessage("");
+        }}
+      >
+        Забыли пароль?
+      </button>
+    )}
+
+    {authMessage && (
+  <div className={`inline-message ${authMessageType === "success" ? "inline-message-success" : "inline-message-error"}`}>
+    {authMessageType === "success" ? <Check size={16} /> : <AlertCircle size={16} />}
+    {authMessage}
+  </div>
+)}
+
+    <button className="primary-button full" disabled={busy}>
+      {busy
+        ? "Подожди…"
+        : authMode === "signup"
+          ? "Зарегистрироваться"
+          : "Войти"}
+      <ArrowUpRight size={17} />
+    </button>
+  </form>
+)}
+        <div className="auth-switch">
+  {authMode === "forgot" || authMode === "update-password" ? (
+    <button
+    onClick={async () => {
+  if (authMode === "update-password") {
+    await supabase.auth.signOut();
+  }
+
+  setRecoveryMode(false);
+  setAuthMode("login");
+  setAuthMessage("");
+  setNewPassword("");
+  setConfirmPassword("");
+}}
+    >
+      Вернуться ко входу
+    </button>
+  ) : (
+    <>
+      {authMode === "signup" ? "Уже есть аккаунт?" : "Впервые здесь?"}
+      {" "}
+      <button
+        onClick={() => {
+          setAuthMode(authMode === "signup" ? "login" : "signup");
+          setAuthMessage("");
+        }}
+      >
+        {authMode === "signup" ? "Войти" : "Создать аккаунт"}
+      </button>
+    </>
+  )}
+</div>
         <div className="privacy-note"><Cloud size={15}/> У каждого пользователя свой отдельный словарь</div>
       </div>
     </div>
@@ -386,7 +671,7 @@ function App() {
       {csvPreview && <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && setCsvPreview(null)}><div className="dialog import-dialog"><button className="modal-close" onClick={() => setCsvPreview(null)}><X/></button><div className="eyebrow">ИМПОРТ CSV</div><h2>Проверим записи?</h2><p>Будет добавлено записей: <strong>{csvPreview.length}</strong>. Категории из файла будут созданы автоматически, если их ещё нет.</p><div className="preview-list">{csvPreview.slice(0, 5).map((r, i) => <div key={i}><span className="type-pill">{TYPES.find(t => t.id === r.entry_type)?.label}</span><strong>{r.serbian || r.title || r.notes.slice(0, 40)}</strong><small>{r.translation}</small></div>)}</div>{csvPreview.length > 5 && <p className="muted">И ещё {csvPreview.length - 5} записей…</p>}<div className="modal-actions"><button className="secondary-button" onClick={() => setCsvPreview(null)}>Отмена</button><button className="primary-button" onClick={confirmImport} disabled={busy}>{busy ? "Импортирую…" : "Импортировать"}</button></div></div></div>}
       {toast && <div className={`toast ${toast.type === "error" ? "toast-error" : "toast-success"}`} role="status" aria-live="polite">{toast.type === "error" ? <AlertCircle size={16}/> : <Check size={16} />}{toast.message}</div>}
     </div>
-  );
+    );
 }
 
 function EntryCard({ entry, categories, onEdit, onDelete }) {
