@@ -86,7 +86,7 @@ function App() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [categoryName, setCategoryName] = useState("");
   const [categoryEdit, setCategoryEdit] = useState(null);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
@@ -94,10 +94,10 @@ function App() {
   const fileRef = useRef(null);
   const searchRef = useRef(null);
 
-  const notify = message => {
-    setToast(message);
+  const notify = (message, type = "success") => {
+    setToast({ message, type });
     window.clearTimeout(notify.timer);
-    notify.timer = window.setTimeout(() => setToast(""), 2800);
+    notify.timer = window.setTimeout(() => setToast(null), 3200);
   };
 
   useEffect(() => {
@@ -121,7 +121,7 @@ function App() {
       supabase.from("entry_categories").select("entry_id,category_id")
     ]);
     if (entryRes.error || categoryRes.error || linksRes.error) {
-      notify(entryRes.error?.message || categoryRes.error?.message || linksRes.error?.message || "Не удалось загрузить данные");
+      notify(entryRes.error?.message || categoryRes.error?.message || linksRes.error?.message || "Не удалось загрузить данные", "error");
     } else {
       const linksByEntry = {};
       (linksRes.data || []).forEach(link => {
@@ -157,7 +157,12 @@ function App() {
     });
   }, [entries, query, typeFilter, categoryFilter]);
 
-  const openNew = () => { setEditing(null); setForm(EMPTY_FORM); setModal(true); };
+  const openNew = () => {
+    const defaultType = typeFilter === "all" ? "word" : typeFilter;
+    setEditing(null);
+    setForm({ ...EMPTY_FORM, entry_type: defaultType });
+    setModal(true);
+  };
   const openEdit = entry => {
     setEditing(entry.id);
     setForm({
@@ -171,7 +176,7 @@ function App() {
   const saveEntry = async e => {
     e.preventDefault();
     if (!form.title.trim() && !form.serbian.trim() && !form.translation.trim() && !form.notes.trim() && !form.examples.trim()) {
-      notify("Добавь хотя бы немного текста"); return;
+      notify("Добавь хотя бы немного текста", "error"); return;
     }
     setBusy(true);
     const payload = {
@@ -197,14 +202,14 @@ function App() {
       }
     }
     setBusy(false);
-    if (error) { notify(error.message); return; }
+    if (error) { notify(error.message, "error"); return; }
     setModal(false); notify(editing ? "Изменения сохранены" : "Запись добавлена"); loadData(true);
   };
 
   const deleteEntry = async entry => {
     if (!window.confirm("Удалить эту запись?")) return;
     const { error } = await supabase.from("entries").delete().eq("id", entry.id);
-    if (error) notify(error.message);
+    if (error) notify(error.message, "error");
     else { setEntries(old => old.filter(e => e.id !== entry.id)); notify("Запись удалена"); }
   };
 
@@ -217,7 +222,7 @@ function App() {
     if (categoryEdit) result = await supabase.from("categories").update({ name }).eq("id", categoryEdit);
     else result = await supabase.from("categories").insert({ name, user_id: session.user.id });
     setBusy(false);
-    if (result.error) notify(result.error.code === "23505" ? "Такая категория уже существует" : result.error.message);
+    if (result.error) notify(result.error.code === "23505" ? "Такая категория уже существует" : result.error.message, "error");
     else {
       setCategoryName(""); setCategoryEdit(null); await loadData(true); notify("Категории обновлены");
     }
@@ -226,7 +231,7 @@ function App() {
   const removeCategory = async category => {
     if (!window.confirm(`Удалить категорию «${category.name}»? Записи останутся, категория просто отвяжется от них.`)) return;
     const { error } = await supabase.from("categories").delete().eq("id", category.id);
-    if (error) notify(error.message);
+    if (error) notify(error.message, "error");
     else {
       setCategories(old => old.filter(c => c.id !== category.id));
       setEntries(old => old.map(e => ({ ...e, categoryIds: e.categoryIds.filter(id => id !== category.id) })));
@@ -249,7 +254,7 @@ function App() {
     if (!file) return;
     const text = await file.text();
     const parsed = parseCSV(text);
-    if (!parsed.length) { notify("Не нашла записей. Проверь заголовки CSV."); return; }
+    if (!parsed.length) { notify("Не нашла записей. Проверь заголовки CSV.", "error"); return; }
     setCsvPreview(parsed);
   };
 
@@ -286,7 +291,7 @@ function App() {
       }
     }
     setBusy(false);
-    if (error) notify(error.message);
+    if (error) notify(error.message, "error");
     else { notify(`Импортировано записей: ${csvPreview.length}`); setCsvPreview(null); loadData(true); }
   };
 
@@ -335,7 +340,7 @@ function App() {
           })}
         </div>
         <div className="side-section categories-section">
-          <div className="side-heading"><div className="side-label">МОИ КАТЕГОРИИ</div><button className="tiny-icon" onClick={() => { setCategoryEdit(null); setCategoryName(""); document.getElementById("category-name")?.focus(); }} title="Добавить категорию"><Plus size={16}/></button></div>
+          <div className="side-heading"><div className="side-label">МОИ КАТЕГОРИИ</div></div>
           <div className="category-list">
             {categories.map(c => <div key={c.id} className="category-row"><button className={`category-link ${categoryFilter === c.id ? "selected" : ""}`} onClick={() => { setCategoryFilter(categoryFilter === c.id ? "all" : c.id); setTypeFilter("all"); }}><span className="category-dot"/>{c.name}</button><div className="category-actions"><button className="tiny-icon" title="Переименовать" onClick={() => { setCategoryEdit(c.id); setCategoryName(c.name); }}><Pencil size={13}/></button><button className="tiny-icon danger-hover" title="Удалить" onClick={() => removeCategory(c)}><Trash2 size={13}/></button></div></div>)}
             {!categories.length && <p className="empty-side">Пока нет категорий</p>}
@@ -379,7 +384,7 @@ function App() {
 
       {modal && <EntryModal form={form} setForm={setForm} categories={categories} onClose={() => setModal(false)} onSave={saveEntry} busy={busy} editing={Boolean(editing)}/>}
       {csvPreview && <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && setCsvPreview(null)}><div className="dialog import-dialog"><button className="modal-close" onClick={() => setCsvPreview(null)}><X/></button><div className="eyebrow">ИМПОРТ CSV</div><h2>Проверим записи?</h2><p>Будет добавлено записей: <strong>{csvPreview.length}</strong>. Категории из файла будут созданы автоматически, если их ещё нет.</p><div className="preview-list">{csvPreview.slice(0, 5).map((r, i) => <div key={i}><span className="type-pill">{TYPES.find(t => t.id === r.entry_type)?.label}</span><strong>{r.serbian || r.title || r.notes.slice(0, 40)}</strong><small>{r.translation}</small></div>)}</div>{csvPreview.length > 5 && <p className="muted">И ещё {csvPreview.length - 5} записей…</p>}<div className="modal-actions"><button className="secondary-button" onClick={() => setCsvPreview(null)}>Отмена</button><button className="primary-button" onClick={confirmImport} disabled={busy}>{busy ? "Импортирую…" : "Импортировать"}</button></div></div></div>}
-      {toast && <div className="toast"><Check size={16}/>{toast}</div>}
+      {toast && <div className={`toast ${toast.type === "error" ? "toast-error" : "toast-success"}`} role="status" aria-live="polite">{toast.type === "error" ? <AlertCircle size={16}/> : <Check size={16} />}{toast.message}</div>}
     </div>
   );
 }
