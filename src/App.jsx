@@ -8,9 +8,9 @@ import {
 import { isConfigured, supabase } from "./supabase";
 
 const TYPES = [
-  { id: "word", label: "Слово", icon: Languages },
-  { id: "expression", label: "Выражение", icon: MessageSquareText },
-  { id: "note", label: "Заметка", icon: StickyNote },
+  { id: "word", label: "Слова", icon: Languages },
+  { id: "expression", label: "Выражения", icon: MessageSquareText },
+  { id: "note", label: "Заметки", icon: StickyNote },
 ];
 
 const EMPTY_FORM = {
@@ -95,8 +95,14 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [csvPreview, setCsvPreview] = useState(null);
-  const fileRef = useRef(null);
-  const searchRef = useRef(null);
+const fileRef = useRef(null);
+const searchRef = useRef(null);
+
+// Защита от гонки начальной загрузки сессии
+const authEventReceived = useRef(false);
+
+// Идентификатор последнего запроса данных
+const loadRequestId = useRef(0);
 
   const notify = (message, type = "success") => {
     setToast({ message, type });
@@ -104,16 +110,16 @@ function App() {
     notify.timer = window.setTimeout(() => setToast(null), 3200);
   };
 
+
 useEffect(() => {
   if (!isConfigured) {
     setAuthReady(true);
     return;
   }
 
-  // Сначала подписываемся на события авторизации,
-  // чтобы не пропустить событие восстановления пароля.
   const { data: listener } = supabase.auth.onAuthStateChange(
     (event, nextSession) => {
+      authEventReceived.current = true;
       setSession(nextSession);
 
       if (event === "PASSWORD_RECOVERY") {
@@ -127,50 +133,113 @@ useEffect(() => {
   );
 
   supabase.auth.getSession().then(({ data, error }) => {
-    if (error) {
-      setAuthMessage(error.message);
+    // Если listener уже сообщил о новой сессии,
+    // не перезаписываем её результатом старого запроса.
+    if (!authEventReceived.current) {
+      if (error) {
+        setAuthMessage(error.message);
+      }
+
+      setSession(data?.session ?? null);
     }
 
-    setSession(data?.session ?? null);
     setAuthReady(true);
   });
 
   return () => listener.subscription.unsubscribe();
 }, []);
 
-  const loadData = useCallback(async (quiet = false) => {
-    if (!session?.user?.id) return;
-    if (!quiet) setLoading(true);
+
+
+const loadData = useCallback(async (quiet = false) => {
+  if (!session?.user?.id) return;
+
+  const requestId = ++loadRequestId.current;
+
+  if (!quiet) setLoading(true);
+
+  try {
     const [entryRes, categoryRes, linksRes] = await Promise.all([
       supabase.from("entries").select("*").order("updated_at", { ascending: false }),
       supabase.from("categories").select("*").order("name"),
       supabase.from("entry_categories").select("entry_id,category_id")
     ]);
+
+    // Если после этого запроса начался более свежий,
+    // результат старого больше не используем.
+    if (requestId !== loadRequestId.current) return;
+
     if (entryRes.error || categoryRes.error || linksRes.error) {
-      notify(entryRes.error?.message || categoryRes.error?.message || linksRes.error?.message || "Не удалось загрузить данные", "error");
+      notify(
+        entryRes.error?.message ||
+        categoryRes.error?.message ||
+        linksRes.error?.message ||
+        "Не удалось загрузить данные",
+        "error"
+      );
     } else {
       const linksByEntry = {};
+
       (linksRes.data || []).forEach(link => {
         (linksByEntry[link.entry_id] ||= []).push(link.category_id);
       });
-      setEntries((entryRes.data || []).map(e => ({ ...e, categoryIds: linksByEntry[e.id] || [] })));
+
+      setEntries(
+        (entryRes.data || []).map(e => ({
+          ...e,
+          categoryIds: linksByEntry[e.id] || []
+        }))
+      );
+
       setCategories(categoryRes.data || []);
     }
-    if (!quiet) setLoading(false);
-  }, [session?.user?.id]);
+  } catch (error) {
+    if (requestId === loadRequestId.current) {
+      notify(error.message || "Не удалось загрузить данные", "error");
+    }
+  } finally {
+    if (requestId === loadRequestId.current && !quiet) {
+      setLoading(false);
+    }
+  }
+}, [session?.user?.id]);
+
 
   useEffect(() => { loadData(); }, [loadData]);
-  useEffect(() => {
-    if (!session) return;
-    const onFocus = () => loadData(true);
-    const onVisible = () => { if (document.visibilityState === "visible") loadData(true); };
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [session, loadData]);
+
+useEffect(() => {
+  if (!session) return;
+
+  let refreshScheduled = false;
+
+  const refresh = () => {
+    if (refreshScheduled) return;
+
+    refreshScheduled = true;
+
+    Promise.resolve().then(() => {
+      refreshScheduled = false;
+      loadData(true);
+    });
+  };
+
+  const onFocus = () => refresh();
+
+  const onVisible = () => {
+    if (document.visibilityState === "visible") {
+      refresh();
+    }
+  };
+
+  window.addEventListener("focus", onFocus);
+  document.addEventListener("visibilitychange", onVisible);
+
+  return () => {
+    window.removeEventListener("focus", onFocus);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
+}, [session, loadData]);
+
 
   const filtered = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
@@ -435,7 +504,7 @@ const updatePassword = async e => {
       ? "Восстановление пароля"
       : authMode === "update-password"
         ? "Новый пароль"
-        : "Рада тебя видеть"}
+        : "Добро пожаловать"}
 </h1><p>
   {authMode === "forgot"
     ? "Укажи email, с которым регистрировался. Мы отправим ссылку для восстановления."
@@ -702,8 +771,24 @@ function EntryModal({ form, setForm, categories, onClose, onSave, busy, editing 
     <form onSubmit={onSave}>
       <div className="type-picker">{TYPES.map(t => { const Icon = t.icon; return <button type="button" key={t.id} className={form.entry_type === t.id ? "chosen" : ""} onClick={() => set("entry_type", t.id)}><Icon size={17}/>{t.label}</button>; })}</div>
       {form.entry_type === "note" ? <label>Заголовок заметки <input value={form.title} onChange={e => set("title", e.target.value)} placeholder="Например, употребление trebati"/></label> : <>
-        <label>{form.entry_type === "expression" ? "Выражение / предложение" : "Сербское слово"}<input autoFocus value={form.serbian} onChange={e => set("serbian", e.target.value)} placeholder={form.entry_type === "expression" ? "nema veze" : "zaboraviti"}/></label>
-        <label>Перевод <input value={form.translation} onChange={e => set("translation", e.target.value)} placeholder="забыть"/></label>
+<label>
+  {form.entry_type === "expression" ? "Выражение / предложение" : "Сербское слово"}
+  <input
+    autoFocus
+    value={form.serbian}
+    onChange={e => set("serbian", e.target.value)}
+    placeholder={form.entry_type === "expression" ? "nema veze" : "zaboraviti"}
+  />
+</label>
+
+<label>
+  Перевод
+  <input
+    value={form.translation}
+    onChange={e => set("translation", e.target.value)}
+    placeholder={form.entry_type === "expression" ? "ничего страшного" : "забыть"}
+  />
+</label>
         {form.entry_type === "word" && <label>Часть речи <input value={form.part_of_speech} onChange={e => set("part_of_speech", e.target.value)} placeholder="глагол, существительное…"/></label>}
         {form.entry_type === "expression" && <label>Краткое название (необязательно) <input value={form.title} onChange={e => set("title", e.target.value)} placeholder="Для удобства поиска"/></label>}
       </>}
