@@ -50,3 +50,21 @@ textarea::placeholder {
   color: #b5b5b5;
   opacity: 1;
 }
+
+.favorite-toggle {
+  color: #a0a0a0;
+  transition: color 0.2s ease;
+}
+
+.favorite-toggle:hover {
+  color: #d69e2e;
+}
+
+.favorite-toggle.is-favorite {
+  color: #d69e2e;
+}
+
+.favorite-toggle:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}

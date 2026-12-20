@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  BookOpen, Search, Plus, SlidersHorizontal, Languages, StickyNote,
+  BookOpen, Search, Plus, SlidersHorizontal, Languages, StickyNote, Star,
   MessageSquareText, Pencil, Trash2, X, Check, ChevronDown, Upload,
   RefreshCw, LogOut, Menu, Tag, Sparkles, BookMarked, AlertCircle,
   Eye, EyeOff, Download, Cloud, Wifi, ArrowUpRight
@@ -50,7 +50,8 @@ function parseCSV(text) {
     part_of_speech: ["partofspeech", "частьречи", "частьречи"],
     notes: ["notes", "заметки", "пояснение", "пояснения"],
     examples: ["examples", "пример", "примеры"],
-    categories: ["categories", "категории", "категория"]
+    categories: ["categories", "категории", "категория"],
+    is_favorite: ["is_favorite", "isfavorite", "избранное", "favorite"]
   };
   const headers = rows[0].map(norm);
   const index = key => headers.findIndex(h => aliases[key].includes(h));
@@ -63,7 +64,8 @@ function parseCSV(text) {
       entry_type, title: get("title"), serbian: get("serbian"),
       translation: get("translation"), part_of_speech: get("part_of_speech"),
       notes: get("notes"), examples: get("examples"),
-      categories: get("categories").split(/[|;]/).map(s => s.trim()).filter(Boolean)
+      categories: get("categories").split(/[|;]/).map(s => s.trim()).filter(Boolean),
+      is_favorite: ["true", "1", "yes", "да"].includes(get("is_favorite").toLowerCase())
     };
   }).filter(r => r.title || r.serbian || r.translation || r.notes || r.examples);
 }
@@ -85,6 +87,8 @@ function App() {
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
+  const [favoriteOnly, setFavoriteOnly] = useState(false);
+const [favoriteBusyIds, setFavoriteBusyIds] = useState(() => new Set());
   const [modal, setModal] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -246,11 +250,12 @@ useEffect(() => {
     return entries.filter(entry => {
       const typeOk = typeFilter === "all" || entry.entry_type === typeFilter;
       const categoryOk = categoryFilter === "all" || entry.categoryIds?.includes(categoryFilter);
+      const favoriteOk = !favoriteOnly || entry.is_favorite;
       const haystack = [entry.title, entry.serbian, entry.translation, entry.part_of_speech, entry.notes, entry.examples]
         .join(" ").toLocaleLowerCase();
-      return typeOk && categoryOk && (!q || haystack.includes(q));
+      return typeOk && categoryOk && favoriteOk && (!q || haystack.includes(q));
     });
-  }, [entries, query, typeFilter, categoryFilter]);
+  }, [entries, query, typeFilter, categoryFilter, favoriteOnly]);
 
   const openNew = () => {
     const defaultType = typeFilter === "all" ? "word" : typeFilter;
@@ -307,6 +312,44 @@ useEffect(() => {
     if (error) notify(error.message, "error");
     else { setEntries(old => old.filter(e => e.id !== entry.id)); notify("Запись удалена"); }
   };
+
+const toggleFavorite = async entry => {
+  if (favoriteBusyIds.has(entry.id)) return;
+
+  const nextValue = !entry.is_favorite;
+
+  setFavoriteBusyIds(old => new Set(old).add(entry.id));
+
+  try {
+    const { error } = await supabase
+      .from("entries")
+      .update({ is_favorite: nextValue })
+      .eq("id", entry.id);
+
+    if (error) {
+      notify(error.message, "error");
+      return;
+    }
+
+    setEntries(old =>
+      old.map(e =>
+        e.id === entry.id
+          ? { ...e, is_favorite: nextValue }
+          : e
+      )
+    );
+
+    notify(nextValue ? "Добавлено в избранное" : "Убрано из избранного");
+  } catch (error) {
+    notify(error.message || "Не удалось обновить избранное", "error");
+  } finally {
+    setFavoriteBusyIds(old => {
+      const next = new Set(old);
+      next.delete(entry.id);
+      return next;
+    });
+  }
+};
 
   const saveCategory = async e => {
     e.preventDefault();
@@ -457,7 +500,8 @@ const updatePassword = async e => {
       const payload = csvPreview.map(row => ({
         user_id: session.user.id, entry_type: row.entry_type,
         title: row.title, serbian: row.serbian, translation: row.translation,
-        part_of_speech: row.part_of_speech, notes: row.notes, examples: row.examples
+        part_of_speech: row.part_of_speech, notes: row.notes, examples: row.examples,
+        is_favorite: row.is_favorite
       }));
       const { data: inserted, error: insertError } = await supabase.from("entries").insert(payload).select("id");
       error = insertError;
@@ -478,12 +522,13 @@ const updatePassword = async e => {
     else { notify(`Импортировано записей: ${csvPreview.length}`); setCsvPreview(null); loadData(true); }
   };
 
-  const exportCSV = () => {
-    const header = ["type","title","serbian","translation","part_of_speech","notes","examples","categories"];
-    const rows = entries.map(e => [
-      e.entry_type, e.title, e.serbian, e.translation, e.part_of_speech, e.notes, e.examples,
-      (e.categoryIds || []).map(id => categories.find(c => c.id === id)?.name).filter(Boolean).join("|")
-    ]);
+ const exportCSV = () => {
+  const header = ["type","title","serbian","translation","part_of_speech","notes","examples","categories","is_favorite"];
+  const rows = entries.map(e => [
+    e.entry_type, e.title, e.serbian, e.translation, e.part_of_speech, e.notes, e.examples,
+    (e.categoryIds || []).map(id => categories.find(c => c.id === id)?.name).filter(Boolean).join("|"),
+    e.is_favorite ? "true" : "false"
+  ]);
     const csv = [header, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
     const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -687,10 +732,24 @@ const updatePassword = async e => {
         <div className="brand-lockup"><div className="brand-mark"><BookOpen /></div><div><div className="brand-name">Moj Rečnik</div><div className="brand-subtitle">твоя тетрадь сербского</div></div></div>
         <div className="side-section">
           <div className="side-label">БИБЛИОТЕКА</div>
-          <button className={`nav-item ${typeFilter === "all" && categoryFilter === "all" ? "active" : ""}`} onClick={() => { setTypeFilter("all"); setCategoryFilter("all"); }}><BookMarked size={18}/>Все записи<span className="nav-count">{entries.length}</span></button>
+          <button className={`nav-item ${!favoriteOnly && typeFilter === "all" && categoryFilter === "all" ? "active" : ""}`} onClick={() => { setTypeFilter("all"); setCategoryFilter("all"); setFavoriteOnly(false); }}><BookMarked size={18}/>Все записи<span className="nav-count">{entries.length}</span></button>
+          <button
+  className={`nav-item ${favoriteOnly ? "active" : ""}`}
+  onClick={() => {
+    setFavoriteOnly(!favoriteOnly);
+    setTypeFilter("all");
+    setCategoryFilter("all");
+  }}
+>
+  <Star size={18} />
+  Избранное
+  <span className="nav-count">
+    {entries.filter(e => e.is_favorite).length}
+  </span>
+</button>
           {TYPES.map(t => {
             const Icon = t.icon;
-            return <button key={t.id} className={`nav-item ${typeFilter === t.id ? "active" : ""}`} onClick={() => { setTypeFilter(typeFilter === t.id ? "all" : t.id); setCategoryFilter("all"); }}><Icon size={18}/>{t.label}<span className="nav-count">{entries.filter(e => e.entry_type === t.id).length}</span></button>;
+            return <button key={t.id} className={`nav-item ${typeFilter === t.id ? "active" : ""}`} onClick={() => { setTypeFilter(typeFilter === t.id ? "all" : t.id); setCategoryFilter("all"); setFavoriteOnly(false); }}><Icon size={18}/>{t.label}<span className="nav-count">{entries.filter(e => e.entry_type === t.id).length}</span></button>;
           })}
         </div>
         <div className="side-section categories-section">
@@ -730,7 +789,17 @@ const updatePassword = async e => {
           <div className="list-toolbar"><span>{query ? `РЕЗУЛЬТАТЫ ПОИСКА · ${filtered.length}` : `ЗАПИСИ · ${filtered.length}`}</span><div><button className="text-button" onClick={exportCSV} disabled={!entries.length}><Download size={15}/>Экспорт CSV</button><button className="text-button" onClick={() => fileRef.current?.click()}><Upload size={15}/>Импорт CSV</button><input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={e => { importFile(e.target.files?.[0]); e.target.value = ""; }}/></div></div>
 
           {loading ? <div className="loading-list"><div className="spinner"/><span>Загружаю записи…</span></div> : filtered.length ? <div className="entry-list">
-            {filtered.map(entry => <EntryCard key={entry.id} entry={entry} categories={categories} onEdit={() => openEdit(entry)} onDelete={() => deleteEntry(entry)}/>)}
+            {filtered.map(entry => (
+  <EntryCard
+    key={entry.id}
+    entry={entry}
+    categories={categories}
+    onEdit={() => openEdit(entry)}
+    onDelete={() => deleteEntry(entry)}
+    onToggleFavorite={() => toggleFavorite(entry)}
+    favoriteBusy={favoriteBusyIds.has(entry.id)}
+  />
+))}
           </div> : <div className="empty-state"><div className="empty-illustration"><BookOpen size={31}/><Sparkles size={18}/></div><h2>{query ? "Ничего не нашлось" : "Тетрадь пока пустая"}</h2><p>{query ? "Попробуй другой запрос или сбрось фильтры." : "Сохрани первое слово, выражение или заметку — всё останется под рукой."}</p><button className="primary-button" onClick={query ? () => { setQuery(""); setTypeFilter("all"); setCategoryFilter("all"); } : openNew}>{query ? "Сбросить поиск" : <><Plus size={17}/>Добавить первую запись</>}</button></div>}
         </section>
         <footer className="main-footer"><span><Cloud size={14}/> Данные синхронизируются через облако</span><span>Сделано для любопытства к языку <span className="footer-heart">♥</span></span></footer>
@@ -743,7 +812,7 @@ const updatePassword = async e => {
     );
 }
 
-function EntryCard({ entry, categories, onEdit, onDelete }) {
+function EntryCard({ entry, categories, onEdit, onDelete, onToggleFavorite, favoriteBusy }) {
   const type = TYPES.find(t => t.id === entry.entry_type) || TYPES[0];
   const Icon = type.icon;
   const assigned = categories.filter(c => entry.categoryIds?.includes(c.id));
@@ -758,7 +827,23 @@ function EntryCard({ entry, categories, onEdit, onDelete }) {
       {entry.examples && <div className="example-box"><span>ПРИМЕР / КОНТЕКСТ</span><p>{entry.examples}</p></div>}
       {assigned.length > 0 && <div className="entry-tags">{assigned.map(c => <span key={c.id}><Tag size={11}/>{c.name}</span>)}</div>}
     </div>
-    <div className="entry-actions"><button className="tiny-icon" onClick={onEdit} title="Редактировать"><Pencil size={15}/></button><button className="tiny-icon danger-hover" onClick={onDelete} title="Удалить"><Trash2 size={15}/></button></div>
+   <div className="entry-actions">
+  <button
+    className={`tiny-icon favorite-toggle ${entry.is_favorite ? "is-favorite" : ""}`}
+    onClick={onToggleFavorite}
+    disabled={favoriteBusy}
+    title={entry.is_favorite ? "Убрать из избранного" : "Добавить в избранное"}
+    aria-label={entry.is_favorite ? "Убрать из избранного" : "Добавить в избранное"}
+  >
+    <Star size={16} fill={entry.is_favorite ? "currentColor" : "none"} />
+  </button>
+  <button className="tiny-icon" onClick={onEdit} title="Редактировать">
+    <Pencil size={15}/>
+  </button>
+  <button className="tiny-icon danger-hover" onClick={onDelete} title="Удалить">
+    <Trash2 size={15}/>
+  </button>
+</div>
   </article>;
 }
 
