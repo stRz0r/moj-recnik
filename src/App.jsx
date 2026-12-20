@@ -98,6 +98,7 @@ const [favoriteBusyIds, setFavoriteBusyIds] = useState(() => new Set());
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [csvPreview, setCsvPreview] = useState(null);
   const [jsonPreview, setJsonPreview] = useState(null);
 const jsonFileRef = useRef(null);
@@ -852,11 +853,19 @@ const restoreJSON = async () => {
     </div>
   );
 
-  return (
-    <div className="app-shell">
-      <aside className="sidebar">
+return (
+  <div className="app-shell">
+    <button
+      type="button"
+      className={`mobile-menu-backdrop ${mobileMenuOpen ? "visible" : ""}`}
+      onClick={() => setMobileMenuOpen(false)}
+      aria-label="Закрыть меню"
+      tabIndex={mobileMenuOpen ? 0 : -1}
+    />
+
+    <aside className={`sidebar ${mobileMenuOpen ? "mobile-open" : ""}`}>
         <div className="brand-lockup"><div className="brand-mark"><BookOpen /></div><div><div className="brand-name">Moj Rečnik</div><div className="brand-subtitle">твоя тетрадь сербского</div></div></div>
-        <div className="side-section">
+        <div className="side-section" onClick={() => setMobileMenuOpen(false)}>
           <div className="side-label">БИБЛИОТЕКА</div>
           <button className={`nav-item ${!favoriteOnly && typeFilter === "all" && categoryFilter === "all" ? "active" : ""}`} onClick={() => { setTypeFilter("all"); setCategoryFilter("all"); setFavoriteOnly(false); }}><BookMarked size={18}/>Все записи<span className="nav-count">{entries.length}</span></button>
           <button
@@ -881,7 +890,12 @@ const restoreJSON = async () => {
         <div className="side-section categories-section">
           <div className="side-heading"><div className="side-label">МОИ КАТЕГОРИИ</div></div>
           <div className="category-list">
-            {categories.map(c => <div key={c.id} className="category-row"><button className={`category-link ${categoryFilter === c.id ? "selected" : ""}`} onClick={() => { setCategoryFilter(categoryFilter === c.id ? "all" : c.id); setTypeFilter("all"); }}><span className="category-dot"/>{c.name}</button><div className="category-actions"><button className="tiny-icon" title="Переименовать" onClick={() => { setCategoryEdit(c.id); setCategoryName(c.name); }}><Pencil size={13}/></button><button className="tiny-icon danger-hover" title="Удалить" onClick={() => removeCategory(c)}><Trash2 size={13}/></button></div></div>)}
+            {categories.map(c => <div key={c.id} className="category-row"><button className={`category-link ${categoryFilter === c.id ? "selected" : ""}`} onClick={() => {
+  setCategoryFilter(categoryFilter === c.id ? "all" : c.id);
+  setTypeFilter("all");
+  setFavoriteOnly(false);
+  setMobileMenuOpen(false);
+}}><span className="category-dot"/>{c.name}</button><div className="category-actions"><button className="tiny-icon" title="Переименовать" onClick={() => { setCategoryEdit(c.id); setCategoryName(c.name); }}><Pencil size={13}/></button><button className="tiny-icon danger-hover" title="Удалить" onClick={() => removeCategory(c)}><Trash2 size={13}/></button></div></div>)}
             {!categories.length && <p className="empty-side">Пока нет категорий</p>}
           </div>
           {categoryEdit !== null && <form className="category-add" onSubmit={saveCategory}><input id="category-name" value={categoryName} onChange={e => setCategoryName(e.target.value)} placeholder="Название категории" autoFocus/><button className="tiny-icon" disabled={busy}><Check size={15}/></button><button type="button" className="tiny-icon" onClick={() => { setCategoryEdit(null); setCategoryName(""); }}><X size={15}/></button></form>}
@@ -895,7 +909,21 @@ const restoreJSON = async () => {
 
       <main className="main-area">
         <header className="topbar">
-          <div className="mobile-brand"><div className="brand-mark"><BookOpen /></div><span>Moj Rečnik</span></div>
+          <div className="mobile-header-left">
+  <button
+    type="button"
+    className="icon-button mobile-menu-button"
+    onClick={() => setMobileMenuOpen(true)}
+    aria-label="Открыть меню"
+  >
+    <Menu size={20} />
+  </button>
+
+  <div className="mobile-brand">
+    <div className="brand-mark"><BookOpen /></div>
+    <span>Moj Rečnik</span>
+  </div>
+</div>
           <div className="breadcrumb">МОЯ ТЕТРАДЬ <span>/</span> {categoryFilter !== "all" ? categories.find(c => c.id === categoryFilter)?.name : typeFilter === "all" ? "ВСЕ ЗАПИСИ" : TYPES.find(t => t.id === typeFilter)?.label.toUpperCase()}</div>
           <div className="top-actions"><button className="icon-button" onClick={() => loadData()} title="Обновить список"><RefreshCw size={17}/></button><button className="primary-button add-top" onClick={openNew}><Plus size={17}/>Добавить запись</button></div>
         </header>
