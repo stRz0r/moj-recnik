@@ -99,6 +99,8 @@ const [favoriteBusyIds, setFavoriteBusyIds] = useState(() => new Set());
   const [loading, setLoading] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [csvPreview, setCsvPreview] = useState(null);
+  const [jsonPreview, setJsonPreview] = useState(null);
+const jsonFileRef = useRef(null);
 const fileRef = useRef(null);
 const searchRef = useRef(null);
 
@@ -536,6 +538,130 @@ const updatePassword = async e => {
     URL.revokeObjectURL(url);
   };
 
+  const exportJSON = () => {
+  const backup = {
+    app: "Moj Recnik",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    entries,
+    categories,
+    entry_categories: entries.flatMap(entry =>
+      (entry.categoryIds || []).map(category_id => ({
+        entry_id: entry.id,
+        category_id
+      }))
+    )
+  };
+
+  const blob = new Blob(
+    [JSON.stringify(backup, null, 2)],
+    { type: "application/json;charset=utf-8" }
+  );
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `moj-recnik-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+
+  notify("Резервная копия скачана");
+};
+
+const handleJSONImport = async event => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+
+  try {
+    const text = await file.text();
+    const backup = JSON.parse(text);
+
+    if (
+      backup.app !== "Moj Recnik" ||
+      backup.version !== 1 ||
+      !Array.isArray(backup.entries) ||
+      !Array.isArray(backup.categories) ||
+      !Array.isArray(backup.entry_categories)
+    ) {
+      throw new Error("Файл не является корректной резервной копией Moj Recnik");
+    }
+
+    const validEntries = backup.entries.every(entry =>
+      entry &&
+      typeof entry.id === "string" &&
+      typeof entry.entry_type === "string" &&
+      typeof entry.serbian === "string" &&
+      typeof entry.translation === "string"
+    );
+
+    const validCategories = backup.categories.every(category =>
+      category &&
+      typeof category.id === "string" &&
+      typeof category.name === "string"
+    );
+
+    const validLinks = backup.entry_categories.every(link =>
+      link &&
+      typeof link.entry_id === "string" &&
+      typeof link.category_id === "string"
+    );
+
+    if (!validEntries || !validCategories || !validLinks) {
+      throw new Error("В файле обнаружены записи с некорректной структурой");
+    }
+
+    setJsonPreview(backup);
+    notify("Резервная копия проверена");
+  } catch (error) {
+    setJsonPreview(null);
+    notify(error.message || "Не удалось прочитать JSON-файл", "error");
+  }
+
+  event.target.value = "";
+};
+
+
+const restoreJSON = async () => {
+  if (!jsonPreview || !session?.user?.id || busy) return;
+
+  const confirmed = window.confirm(
+    `Внимание! Все текущие записи и категории будут заменены данными из резервной копии.\n\n` +
+    `Будет восстановлено:\n` +
+    `Записей: ${jsonPreview.entries.length}\n` +
+    `Категорий: ${jsonPreview.categories.length}\n\n` +
+    `Продолжить?`
+  );
+
+  if (!confirmed) return;
+
+  setBusy(true);
+
+  try {
+    const { data, error } = await supabase.rpc(
+      "restore_moj_recnik_backup",
+      { p_backup: jsonPreview }
+    );
+
+    if (error) throw error;
+
+    setJsonPreview(null);
+
+    await loadData(true);
+
+    notify(
+      `Восстановлено записей: ${data.entries}, категорий: ${data.categories}`
+    );
+  } catch (error) {
+    notify(
+      error.message || "Не удалось восстановить резервную копию",
+      "error"
+    );
+  } finally {
+    setBusy(false);
+  }
+};
+
+
   if (!isConfigured) return <SetupScreen />;
   if (!authReady) return <div className="boot"><div className="brand-mark"><BookOpen /></div><span>Загружаю тетрадь…</span></div>;
   if (!session || recoveryMode) return (
@@ -786,7 +912,76 @@ const updatePassword = async e => {
           </div>
           {showFilters && <div className="filter-panel"><span>Тип записи</span><select value={typeFilter} onChange={e => setTypeFilter(e.target.value)}><option value="all">Все типы</option>{TYPES.map(t => <option value={t.id} key={t.id}>{t.label}</option>)}</select><span>Категория</span><select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)}><option value="all">Все категории</option>{categories.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select><button className="text-button" onClick={() => { setTypeFilter("all"); setCategoryFilter("all"); }}>Сбросить</button></div>}
 
-          <div className="list-toolbar"><span>{query ? `РЕЗУЛЬТАТЫ ПОИСКА · ${filtered.length}` : `ЗАПИСИ · ${filtered.length}`}</span><div><button className="text-button" onClick={exportCSV} disabled={!entries.length}><Download size={15}/>Экспорт CSV</button><button className="text-button" onClick={() => fileRef.current?.click()}><Upload size={15}/>Импорт CSV</button><input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={e => { importFile(e.target.files?.[0]); e.target.value = ""; }}/></div></div>
+          <div className="list-toolbar"><span>{query ? `РЕЗУЛЬТАТЫ ПОИСКА · ${filtered.length}` : `ЗАПИСИ · ${filtered.length}`}</span><div><button
+  className="text-button"
+  onClick={exportJSON}
+  disabled={!entries.length}
+>
+  <Download size={15}/>
+  Бэкап JSON
+</button>
+<button
+  className="text-button"
+  onClick={() => jsonFileRef.current?.click()}
+>
+  <RefreshCw size={15}/>
+  Восстановить JSON
+</button>
+
+<input
+  ref={jsonFileRef}
+  type="file"
+  accept=".json,application/json"
+  hidden
+  onChange={handleJSONImport}
+/>
+<button className="text-button" onClick={exportCSV} disabled={!entries.length}><Download size={15}/>Экспорт CSV</button><button className="text-button" onClick={() => fileRef.current?.click()}><Upload size={15}/>Импорт CSV</button><input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={e => { importFile(e.target.files?.[0]); e.target.value = ""; }}/></div></div>
+
+{jsonPreview && (
+  <div className="modal-backdrop">
+    <div className="dialog import-dialog">
+      <button
+        className="modal-close"
+        onClick={() => setJsonPreview(null)}
+      >
+        <X/>
+      </button>
+
+      <div className="eyebrow">ВОССТАНОВЛЕНИЕ JSON</div>
+      <h2>Резервная копия проверена</h2>
+
+      <p>В файле найдено:</p>
+
+      <p>
+        Записей: <strong>{jsonPreview.entries.length}</strong>
+        <br/>
+        Категорий: <strong>{jsonPreview.categories.length}</strong>
+        <br/>
+        Связей с категориями: <strong>{jsonPreview.entry_categories.length}</strong>
+      </p>
+
+
+<div className="modal-actions">
+  <button
+    className="secondary-button"
+    onClick={() => setJsonPreview(null)}
+    disabled={busy}
+  >
+    Отмена
+  </button>
+
+  <button
+    className="primary-button"
+    onClick={restoreJSON}
+    disabled={busy}
+  >
+    {busy ? "Восстанавливаю…" : "Заменить данные"}
+  </button>
+</div>
+
+    </div>
+  </div>
+)}
 
           {loading ? <div className="loading-list"><div className="spinner"/><span>Загружаю записи…</span></div> : filtered.length ? <div className="entry-list">
             {filtered.map(entry => (
