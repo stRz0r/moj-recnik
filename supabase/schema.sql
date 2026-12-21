@@ -14,9 +14,10 @@ create table if not exists public.entries (
   translation text not null default '',
   part_of_speech text not null default '',
   notes text not null default '',
-  examples text not null default '',
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+examples text not null default '',
+is_favorite boolean not null default false,
+created_at timestamptz not null default now(),
+updated_at timestamptz not null default now()
 );
 
 create index if not exists entries_user_updated_idx
